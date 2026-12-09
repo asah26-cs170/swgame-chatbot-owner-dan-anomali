@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+google-genai
+python-dotenv
+pydantic
+psycopg2-binary
+ipykernel
+pandas
+scikit-learn
+psycopg[binary]
+psycopg-pool
