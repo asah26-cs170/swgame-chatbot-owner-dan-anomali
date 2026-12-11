@@ -71,7 +71,7 @@ def ask_owner_bot(question: str) -> dict:
             'INSERT INTO "AiLog" ("kind", "input", "output") VALUES (%s, %s, %s)',
             (
                 "CHATBOT_OWNER",
-                json.dumps(question),  # parameter $2 yang bertipe json/jsonb
+                json.dumps(question),
                 json.dumps({"answer": answer_text, "tools": called_tools}),
         ),
         )

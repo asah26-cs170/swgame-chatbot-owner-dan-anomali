@@ -36,8 +36,8 @@ root/
 
 1. **Clone repositori dan masuk ke direktori proyek:**
    ```bash
-   git clone <URL_REPOSITORI_ANDA>
-   cd <NAMA_FOLDER_PROYEK>
+   git clone https://github.com/asah26-cs170/swgame-chatbot-owner-dan-anomali.git
+   cd sw-game-ai
    ```
 
 2. **Buat dan aktifkan virtual environment (Python 3.11+):**

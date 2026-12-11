@@ -13,8 +13,8 @@ from app.anomaly.repository import (
 def detect_opname_anomalies(
     target_opname_id: int | None = None,
     train_max_opname_id: int = 8,
-    z_threshold: float = 3.0,                 # Diturunkan dari 3.5
-    systematic_ratio_threshold: float = 0.04, # Diturunkan dari 0.06
+    z_threshold: float = 3.0,
+    systematic_ratio_threshold: float = 0.04,
     save_to_db: bool = True,
 ) -> list[dict[str, Any]]:
     opname_items = fetch_opname_items(max_opname_id=target_opname_id)
