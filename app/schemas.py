@@ -19,3 +19,20 @@ class ToolCallInfo(BaseModel):
 class ChatResponse(BaseModel):
   answer: str
   tools_used: list[ToolCallInfo] = []
+  
+
+class SupplierItem(BaseModel):
+    name: str
+    recommendedOrderQty: float = Field(gt=0)
+    unit: str | None = None
+    currentStock: float | None = None
+
+
+class SupplierDraftRequest(BaseModel):
+    branchName: str
+    supplierName: str | None = None
+    items: list[SupplierItem] = Field(default_factory=list)
+
+
+class SupplierDraftResponse(BaseModel):
+    message: str
