@@ -1,9 +1,17 @@
+from dotenv import load_dotenv
+load_dotenv()
+
 from app.routers import chatbot_router, anomaly_router
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from dotenv import load_dotenv
+from app.fs_client import close_fs_client
+from contextlib import asynccontextmanager
 
-load_dotenv()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    close_fs_client()
 
 app = FastAPI(
     title="SW Game AI Inventory Assistant & Anomaly Detection API",

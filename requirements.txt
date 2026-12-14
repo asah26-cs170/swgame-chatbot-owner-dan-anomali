@@ -9,3 +9,4 @@ pandas
 scikit-learn
 psycopg[binary]
 psycopg-pool
+httpx
