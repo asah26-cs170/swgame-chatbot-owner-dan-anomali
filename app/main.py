@@ -1,7 +1,17 @@
-
 from dotenv import load_dotenv
-
 load_dotenv()
+
+from app.routers import chatbot_router, anomaly_router
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from app.fs_client import close_fs_client
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    close_fs_client()
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware

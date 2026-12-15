@@ -4,147 +4,216 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-EPS = 1e-6
+from app.fs_client import FSClientError, get_fs_client
 
 
-def build_feature_dataframe(
-    opname_items: list[dict[str, Any]],
-    unit_costs: list[dict[str, Any]],
-) -> pd.DataFrame:
+def _extract_list(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        return payload["data"]
+    if isinstance(payload, list):
+        return payload
+    return []
+
+
+def _build_historical_baselines(
+    min_history_sessions: int = 3,
+    exclude_latest_opname: bool = True,
+) -> tuple[dict[int, float], dict[int, float], np.ndarray]:
     """
-    Menggabungkan StockOpnameItem dengan rata-rata unitCost serta menghitung
-    rupiah_impact, usage_ratio, prev_usage_ratio_med, spike_score, dan significance_score.
+    Mengkalibrasi baseline Median dan MAD dari riwayat /api/data/opnames.
+    Jika /api/data/opnames belum memiliki cukup variasi (misal usedQty semua 0),
+    menggunakan /api/data/ingredient-usage sebagai referensi variasi pemakaian harian.
     """
-    df = pd.DataFrame(opname_items)
-    if df.empty:
-        return df
+    fs_client = get_fs_client()
+    med_map: dict[int, float] = {}
+    mad_map: dict[int, float] = {}
+    ref_ratios: list[float] = []
 
-    df["ingredientId"] = df["ingredientId"].astype(int)
-    df["opnameId"] = df["opnameId"].astype(int)
+    # 1. Coba tarik riwayat dari /api/data/opnames
+    try:
+        opname_rows = _extract_list(fs_client.get("opnames"))
+    except (FSClientError, ValueError):
+        opname_rows = []
 
-    if unit_costs:
-        harga_df = pd.DataFrame(unit_costs)
-        harga_df["ingredientId"] = harga_df["ingredientId"].astype(int)
-        harga_bersih = (
-            harga_df.groupby("ingredientId", as_index=False)["unitCost"].mean()
-        )
-        df = df.merge(harga_bersih, on="ingredientId", how="left")
-    else:
-        df["unitCost"] = np.nan
+    if opname_rows:
+        hist_df = pd.DataFrame(opname_rows)
+        for col in ["opnameId", "ingredientId", "diff", "usedQty", "systemQty", "physicalQty"]:
+            hist_df[col] = pd.to_numeric(hist_df.get(col, 0.0), errors="coerce").fillna(0.0)
 
-    # Urutkan per ingredientId dan opnameId agar rolling(3) bebas kebocoran data
-    df = df.sort_values(["ingredientId", "opnameId"]).reset_index(drop=True)
+        hist_df["opnameId"] = hist_df["opnameId"].astype(int)
+        hist_df["ingredientId"] = hist_df["ingredientId"].astype(int)
 
-    harga_clean = df["unitCost"].fillna(0.0).clip(lower=0.0)
-    used_clean = df["usedQty"].fillna(0.0).clip(lower=0.0)
-    abs_diff = df["diff"].abs()
+        p_start = pd.to_datetime(hist_df.get("periodStart"), errors="coerce")
+        p_end = pd.to_datetime(hist_df.get("periodEnd"), errors="coerce")
+        period_days = (p_end - p_start).dt.days.fillna(30).clip(lower=1).to_numpy(dtype=float)
 
-    df["rupiah_impact"] = abs_diff * harga_clean
-    df["usage_ratio"] = abs_diff / np.maximum(used_clean, EPS)
+        unique_opnames = sorted(hist_df["opnameId"].unique())
+        if exclude_latest_opname and len(unique_opnames) > 1:
+            latest_id = unique_opnames[-1]
+            mask = hist_df["opnameId"] < latest_id
+            train_df = hist_df[mask].copy()
+            period_days = period_days[mask.to_numpy()]
+        else:
+            train_df = hist_df.copy()
 
-    df["prev_usage_ratio_med"] = (
-        df.groupby("ingredientId")["usage_ratio"]
-        .transform(lambda s: s.shift(1).rolling(3, min_periods=1).median())
-        .fillna(0.0)
-    )
-    df["spike_score"] = np.maximum(0.0, df["usage_ratio"] - df["prev_usage_ratio_med"])
+        # Gunakan daily usage jika usedQty > 0; jika usedQty == 0, gunakan skala stok sistem/fisik
+        used_abs = train_df["usedQty"].abs().to_numpy(dtype=float)
+        sys_abs = train_df["systemQty"].abs().to_numpy(dtype=float)
+        phys_abs = train_df["physicalQty"].abs().to_numpy(dtype=float)
+        est_daily = used_abs / period_days
+        fallback_denom = np.maximum.reduce([sys_abs, phys_abs, np.ones(len(train_df))])
+        denom = np.where(est_daily > 0, est_daily, fallback_denom)
 
-    # Skor signifikansi gabungan per opnameId
-    log_rupiah = np.log1p(df["rupiah_impact"])
-    log_ratio = np.log1p(df["usage_ratio"])
-    log_spike = np.log1p(df["spike_score"])
+        train_df["ratio"] = train_df["diff"].abs().to_numpy(dtype=float) / denom
 
-    norm_rupiah = log_rupiah.groupby(df["opnameId"]).transform(
-        lambda s: (s - s.min()) / (s.max() - s.min()) if (s.max() - s.min()) > EPS else 0.0
-    )
-    norm_ratio = log_ratio.groupby(df["opnameId"]).transform(
-        lambda s: (s - s.min()) / (s.max() - s.min()) if (s.max() - s.min()) > EPS else 0.0
-    )
-    norm_spike = log_spike.groupby(df["opnameId"]).transform(
-        lambda s: (s - s.min()) / (s.max() - s.min()) if (s.max() - s.min()) > EPS else 0.0
-    )
+        counts = train_df.groupby("ingredientId")["ratio"].count()
+        valid_ings = counts[counts >= min_history_sessions].index
 
-    df["significance_score"] = (
-        0.45 * norm_rupiah
-        + 0.35 * norm_ratio
-        + 0.20 * norm_spike
-    )
+        if len(valid_ings) > 0:
+            valid_df = train_df[train_df["ingredientId"].isin(valid_ings)]
+            med_series = valid_df.groupby("ingredientId")["ratio"].median()
+            mad_series = (
+                valid_df.assign(_dev=lambda d: (d["ratio"] - d["ingredientId"].map(med_series)).abs())
+                .groupby("ingredientId")["_dev"]
+                .median()
+            )
+            med_map = {int(k): float(v) for k, v in med_series.items()}
+            mad_map = {int(k): float(v) for k, v in mad_series.items()}
 
-    return df
+        # Hanya masukkan ke referensi global jika ada variasi sehat (tidak semua 0 atau semua >= 1.0)
+        valid_global = train_df[train_df["usedQty"] > 0]["ratio"].to_numpy(dtype=float)
+        if len(valid_global) > 0:
+            ref_ratios.extend(valid_global.tolist())
+
+    # 2. Jika referensi global dari opnames kosong (seperti saat opnameId=13 semua usedQty=0),
+    # hitung variasi deviasi relatif harian dari /api/data/ingredient-usage
+    if len(ref_ratios) < 5:
+        try:
+            usage_rows = _extract_list(fs_client.get("ingredient-usage"))
+        except (FSClientError, ValueError):
+            usage_rows = []
+
+        if usage_rows:
+            u_df = pd.DataFrame(usage_rows)
+            u_df["usedQty"] = pd.to_numeric(u_df.get("usedQty", 0.0), errors="coerce").fillna(0.0)
+            u_df = u_df[u_df["usedQty"] > 0]
+            if not u_df.empty and "ingredientId" in u_df.columns:
+                ing_med = u_df.groupby("ingredientId")["usedQty"].transform("median")
+                rel_dev = (u_df["usedQty"] - ing_med).abs() / np.maximum(ing_med, 1.0)
+                ref_ratios.extend(rel_dev.to_numpy(dtype=float).tolist())
+
+    return med_map, mad_map, np.array(ref_ratios, dtype=float)
 
 
-def score_robust_z_and_explain(
-    df: pd.DataFrame,
-    train_max_opname_id: int = 8,
+def evaluate_opname_items(
+    items: list[dict[str, Any]],
     z_threshold: float = 3.0,
     min_scale: float = 0.05,
-    systematic_ratio_threshold: float = 0.04,
-) -> pd.DataFrame:
+    min_history_sessions: int = 3,
+) -> list[dict[str, Any]]:
     """
-    Mengkalibrasi median & MAD dari periode latih (opnameId <= train_max_opname_id),
-    menghitung score_robust_z, mengklasifikasikan anomali_mendadak vs bias_sistematik,
-    serta menyusun explanation dan rank_in_opname.
+    Mengevaluasi daftar item opname menggunakan murni Robust Z-Score pada metrik
+    rasio selisih terhadap pemakaian harian (days_equivalent = abs_diff / avgDailyUsage).
     """
-    if df.empty:
-        return df
+    if not items:
+        return []
 
-    df = df.copy()
-    train_mask = df["opnameId"] <= train_max_opname_id
-    # Fallback jika seluruh data berada pada opnameId > train_max_opname_id
-    if not train_mask.any():
-        train_mask = pd.Series(True, index=df.index)
+    df = pd.DataFrame(items).copy()
 
-    med_map = df[train_mask].groupby("ingredientId")["usage_ratio"].median()
-    mad_map = (
-        df[train_mask]
-        .assign(_abs_dev=lambda x: (x["usage_ratio"] - x["ingredientId"].map(med_map)).abs())
-        .groupby("ingredientId")["_abs_dev"]
-        .median()
+    for col in ["systemQty", "physicalQty", "diff", "avgDailyUsage", "historyDays", "rejectQty"]:
+        df[col] = pd.to_numeric(df.get(col, 0.0), errors="coerce").fillna(0.0)
+
+    df["ingredientId"] = df["ingredientId"].astype(int)
+    df["name"] = df.get("name", "").fillna("").astype(str)
+    df["unit"] = df.get("unit", "").fillna("").astype(str).str.lower()
+
+    abs_diff = df["diff"].abs()
+    avg_usage = df["avgDailyUsage"].clip(lower=0.0)
+    sys_abs = df["systemQty"].abs()
+    phys_abs = df["physicalQty"].abs()
+
+    # Gunakan avgDailyUsage sebagai penyebut utama agar konsisten dengan kalibrasi harian;
+    # fallback ke skala stok hanya jika bahan belum punya pemakaian harian sama sekali.
+    fallback_stock = np.maximum.reduce([sys_abs, phys_abs, np.ones(len(df))])
+    denom = np.where(avg_usage > 0, avg_usage, fallback_stock)
+
+    df["metric_ratio"] = abs_diff / denom
+    df["days_equivalent"] = np.where(avg_usage > 0, abs_diff / avg_usage, np.nan)
+
+    # 1. Ambil kalibrasi historis per bahan dari /api/data/opnames
+    med_map, mad_map, hist_ratios = _build_historical_baselines(
+        min_history_sessions=min_history_sessions,
+        exclude_latest_opname=True,
     )
 
-    global_med = float(df.loc[train_mask, "usage_ratio"].median())
-    global_mad = float((df.loc[train_mask, "usage_ratio"] - global_med).abs().median())
+    # 2. Siapkan fallback baseline global jika bahan belum punya cukup riwayat sesi
+    current_ratios = df["metric_ratio"].to_numpy(dtype=float)
+    if len(current_ratios) >= 3:
+        fallback_pop = current_ratios
+    elif len(hist_ratios) > 0:
+        fallback_pop = np.concatenate([current_ratios, hist_ratios])
+    else:
+        fallback_pop = current_ratios
+
+    global_med = float(np.median(fallback_pop))
+    global_mad = float(np.median(np.abs(fallback_pop - global_med)))
 
     med_col = df["ingredientId"].map(med_map).fillna(global_med)
     mad_col = df["ingredientId"].map(mad_map).fillna(global_mad)
     scale_col = np.maximum(1.4826 * mad_col, min_scale)
 
-    df["score_robust_z"] = np.maximum(0.0, (df["usage_ratio"] - med_col) / scale_col)
-    df["pred_robust_z"] = (df["score_robust_z"] >= z_threshold).astype(int)
+    # 3. Hitung murni Robust Z-Score
+    df["z_score"] = np.maximum(0.0, (df["metric_ratio"] - med_col) / scale_col)
+    df["isAnomaly"] = (abs_diff > 0) & (df["z_score"] >= z_threshold)
 
-    is_mendadak = df["pred_robust_z"] == 1
-    is_sistematik = (~is_mendadak) & (df["prev_usage_ratio_med"] >= systematic_ratio_threshold)
-
-    df["anomaly_type"] = np.select(
-        [is_mendadak, is_sistematik],
-        ["anomali_mendadak", "bias_sistematik"],
-        default="normal",
+    raw_score = np.where(
+        abs_diff == 0,
+        0.0,
+        df["z_score"] / (df["z_score"] + z_threshold),
     )
-    df["isAnomaly"] = df["anomaly_type"].isin(["anomali_mendadak", "bias_sistematik"])
+    df["score"] = np.round(np.clip(raw_score, 0.0, 1.0), 2)
 
-    arah = np.where(df["diff"] < 0, "kurang", "berlebih")
-    pct_now = (df["usage_ratio"] * 100).round(1)
-    pct_prev = (df["prev_usage_ratio_med"] * 100).round(1)
-    rp_fmt = (
-        df["rupiah_impact"]
-        .round(0)
-        .astype(int)
-        .map(lambda x: f"Rp{x:,}".replace(",", "."))
-    )
+    results: list[dict[str, Any]] = []
+    for row in df.itertuples(index=False):
+        diff_val = float(row.diff)
+        abs_d = abs(diff_val)
+        diff_str = f"{int(abs_d)}" if abs_d.is_integer() else f"{round(abs_d, 2)}"
+        unit_str = f" {row.unit}" if row.unit else ""
+        arah = "kurang" if diff_val < 0 else "berlebih"
+        z_val = round(float(row.z_score), 2)
+        basis_cal = "riwayat bahan" if int(row.ingredientId) in med_map else "distribusi sesi"
 
-    df["explanation"] = np.select(
-        [is_mendadak, is_sistematik],
-        [
-            "Selisih fisik " + arah + " sebesar " + df["diff"].abs().round(3).astype(str)
-            + " (" + pct_now.astype(str) + "% dari pemakaian, ±" + rp_fmt
-            + "), melonjak dibanding riwayat (" + pct_prev.astype(str) + "%). Perlu pengecekan hitung fisik & mutasi.",
-            "Selisih fisik " + arah + " berulang (" + pct_now.astype(str) + "% vs riwayat " + pct_prev.astype(str)
-            + "%, ±" + rp_fmt + "). Mengarah pada kalibrasi takaran resep/BOM.",
-        ],
-        default="Selisih fisik " + arah + " (" + pct_now.astype(str) + "% dari pemakaian, ±" + rp_fmt + ") dalam batas normal.",
-    )
+        if abs_d == 0:
+            exp = "Stok fisik sesuai dengan stok sistem."
+        elif row.isAnomaly:
+            if not np.isnan(row.days_equivalent) and row.avgDailyUsage > 0:
+                exp = (
+                    f"Selisih {diff_str}{unit_str} ({arah}, setara {row.days_equivalent:.1f} hari pemakaian) "
+                    f"terdeteksi anomali terhadap {basis_cal} (Robust Z-Score {z_val})."
+                )
+            else:
+                pct = round(float(row.metric_ratio) * 100, 1)
+                exp = (
+                    f"Selisih {diff_str}{unit_str} ({arah}, {pct}% dari stok) "
+                    f"terdeteksi anomali terhadap {basis_cal} (Robust Z-Score {z_val})."
+                )
+            if row.rejectQty > 0:
+                rej_str = (
+                    f"{int(row.rejectQty)}"
+                    if float(row.rejectQty).is_integer()
+                    else f"{round(float(row.rejectQty), 2)}"
+                )
+                exp += f" Tercatat reject {rej_str}{unit_str}."
+        else:
+            exp = f"Selisih {diff_str}{unit_str} ({arah}) dalam batas normal (Robust Z-Score {z_val})."
 
-    df = df.sort_values(["opnameId", "significance_score"], ascending=[True, False]).reset_index(drop=True)
-    df["rank_in_opname"] = df.groupby("opnameId").cumcount() + 1
+        results.append(
+            {
+                "ingredientId": int(row.ingredientId),
+                "isAnomaly": bool(row.isAnomaly),
+                "score": float(row.score),
+                "explanation": exp,
+            }
+        )
 
-    return df
+    return results
