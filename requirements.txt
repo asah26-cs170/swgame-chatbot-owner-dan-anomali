@@ -10,3 +10,5 @@ scikit-learn
 psycopg[binary]
 psycopg-pool
 httpx
+ollama
+tzdata

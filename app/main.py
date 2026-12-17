@@ -17,6 +17,7 @@ app = FastAPI(
     title="SW Game AI Inventory Assistant & Anomaly Detection API",
     description="Backend layanan chatbot inventaris (Gemini) dan deteksi anomali stok opname (Robust Z-Score).",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 # Mengizinkan request dari aplikasi Frontend / Fullstack

@@ -6,6 +6,11 @@ from app.fs_client import get_fs_client
 
 ENABLE_STOCK_IN_COST = os.getenv("ENABLE_STOCK_IN_COST", "false").lower() == "true"
 
+def _clean_opt_str(val: str | None) -> str | None:
+    """Mengubah string 'null'/'None' dari model LLM kecil menjadi None."""
+    if not val or val.strip().lower() in {"null", "none", ""}:
+        return None
+    return val.strip()
 
 def _extract_list(payload: Any) -> list[dict[str, Any]]:
     """Menangani respons JSON FS baik berbentuk list langsung maupun {'data': [...]}."""
@@ -467,3 +472,14 @@ def daftar_perlu_dicek(tanggal_opname: str | None = None) -> dict:
         "sumber_data": "API /api/data/opnames",
         "tanggal_data_terbaru": opname_date,
     }
+
+ALL_TOOLS = [
+    cek_stok_bahan,
+    bahan_stok_menipis,
+    menu_terlaris,
+    margin_menu,
+    menu_margin_terendah,
+    laba_periode,
+    ringkasan_stok_mingguan,
+    daftar_perlu_dicek,
+]
