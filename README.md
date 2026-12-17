@@ -92,11 +92,6 @@ sw-game-ai/
 
    # Konfigurasi Gemini API (wajib jika LLM_PROVIDER=gemini)
    GEMINI_API_KEY=<API_KEY_GEMINI_ANDA>
-   GEMINI_MODEL=gemini-3.5-flash-lite
-
-   # Konfigurasi koneksi ke REST API Fullstack (sesuaikan dengan .env.example)
-   FS_API_BASE_URL=http://localhost:3000/api/data
-   FS_API_KEY=<TOKEN_INTERNAL_FS_JIKA_ADA>
 
    # Opsional: aktifkan perhitungan HPP dari riwayat stock-in ("true" / "false")
    ENABLE_STOCK_IN_COST=false
