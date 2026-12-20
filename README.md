@@ -138,3 +138,6 @@ Contoh pertanyaan lain yang didukung oleh *tools* chatbot:
 * Layanan AI mengambil data operasional secara *read-only* melalui endpoint REST API Fullstack (`app/fs_client.py`), bukan melalui koneksi langsung ke database. Pastikan server API Fullstack sudah berjalan sebelum menguji endpoint chatbot.
 * Respons teks (`answer`) dari endpoint `/api/v1/chat/owner` menggunakan format Markdown dengan karakter `\n` standar JSON; render menggunakan parser Markdown atau CSS `white-space: pre-wrap` pada antarmuka pengguna.
 * Setelah sesi stok opname baru selesai disubmit, panggil endpoint `/anomaly/detect/{opname_id}` agar status anomali dan penjelasannya diperbarui dan siap dibaca oleh chatbot.
+
+Untuk model deteksi anomali bisa diakses melalui link:
+https://drive.google.com/file/d/1QzZcSv5bMTmNA2IDP_0bvgAwV9XQdBbr/view?usp=drive_link
